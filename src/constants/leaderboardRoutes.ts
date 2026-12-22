@@ -102,9 +102,9 @@ export const bossLeaderboardPath = (bossSlug: string): string =>
 
 /**
  * Every path this feature contributes to route metadata, prerendering and the
- * sitemap: 7 pooled class boards plus 14 per-encounter boards.
+ * sitemap: 7 pooled class boards plus 15 per-encounter boards.
  *
- * The 98 class-narrowed-to-one-boss permutations are intentionally absent. They
+ * The 105 class-narrowed-to-one-boss permutations are intentionally absent. They
  * are reachable and linkable, but they are near-duplicates of the pooled class
  * board, so they stay out of the sitemap and canonicalize to it instead of
  * spending crawl budget on thin pages.
