@@ -71,6 +71,15 @@
       "description": "Build patterns observed in sampled top-ranked DPS parses on Overfiend Kazpian in Ossein Cage, with full gear and skill bars from ESO Logs data."
     },
     {
+      "slug": "xoryn",
+      "encounterId": 60,
+      "difficulty": 122,
+      "name": "Xoryn",
+      "zone": "Lucent Citadel",
+      "title": "Observed Xoryn DPS Builds | ESO Toolkit",
+      "description": "Build patterns observed in sampled top-ranked DPS parses on Xoryn in Lucent Citadel, with full gear and skill bars from ESO Logs data."
+    },
+    {
       "slug": "ansuul-the-tormentor",
       "encounterId": 57,
       "difficulty": 122,

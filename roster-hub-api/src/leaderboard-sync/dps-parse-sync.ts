@@ -97,10 +97,66 @@ const KEEP_PER_CLASS = 40;
 const REQUEST_DELAY_MS = 150;
 /** Abort before spending the last of the hourly point budget. */
 const RATE_LIMIT_ABORT_RATIO = 0.85;
-/** Stop re-checking an encounter that has returned nothing this many runs running. */
+/** Demote an encounter whose pinned partition has returned nothing this many runs running. */
 const EMPTY_STREAK_LIMIT = 3;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ─── Empty boards ────────────────────────────────────────────────────────────
+
+/**
+ * Whether this pass should let ESO Logs choose the partition.
+ *
+ * The pinned partition is the last one the zone lists, which is an assumption
+ * about upstream ordering. When it is wrong for a zone, the boss looks empty
+ * forever even though it has rankings. Once a target is demoted, every other
+ * pass therefore omits the partition. Alternating (rather than switching for
+ * good) keeps re-checking the pinned one, so a boss that is only empty because a
+ * season just started goes back to normal by itself, and it costs no extra
+ * requests, which matters under MAX_SUBREQUESTS_PER_RUN.
+ */
+function shouldUseDefaultPartition(target: DpsEncounterTarget, emptyStreak: number): boolean {
+  if (target.partitionId === null || emptyStreak < EMPTY_STREAK_LIMIT) return false;
+  return (emptyStreak - EMPTY_STREAK_LIMIT) % 2 === 0;
+}
+
+/** What happened to the entries ESO Logs returned for one encounter. */
+interface EntryTally {
+  /** Everything the API returned, before any filter. */
+  received: number;
+  stubbed: number;
+  malformed: number;
+  trivial: number;
+  nonDps: number;
+  misfiltered: number;
+  noBuild: number;
+  blocked: number;
+}
+
+/**
+ * One line saying why an encounter stored nothing: either ESO Logs returned no
+ * entries for the partition asked for, or it did and every one was dropped.
+ * Those need different fixes and used to be indistinguishable.
+ */
+function describeEmptyResult(partitionId: number | null, tally: EntryTally): string {
+  const source = partitionId === null ? 'default partition' : `partition ${partitionId}`;
+  if (tally.received === 0) return `${source}: no entries returned`;
+
+  const reasons = [
+    [tally.stubbed, 'combat info hidden'],
+    [tally.nonDps, 'not a DPS spec'],
+    [tally.misfiltered, 'failed the class filter'],
+    [tally.trivial, 'too short or zero DPS'],
+    [tally.malformed, 'malformed'],
+    [tally.noBuild, 'no readable build'],
+    [tally.blocked, 'opted out'],
+  ] as const;
+  const dropped = reasons
+    .filter(([count]) => count > 0)
+    .map(([count, reason]) => `${count} ${reason}`)
+    .join(', ');
+  return `${source}: ${tally.received} entries returned, none usable (${dropped})`;
+}
 
 // ─── Identity ────────────────────────────────────────────────────────────────
 
@@ -384,8 +440,16 @@ async function syncOneEncounter(
   // that into a nondeterministic write.
   const rowsByCharacter = new Map<string, DpsParseInsert>();
   let lastPage = 0;
-  let stubbed = 0;
-  let misfiltered = 0;
+  const tally: EntryTally = {
+    received: 0,
+    stubbed: 0,
+    malformed: 0,
+    trivial: 0,
+    nonDps: 0,
+    misfiltered: 0,
+    noBuild: 0,
+    blocked: 0,
+  };
 
   // Per-CLASS failures are isolated below. Splitting one fetch into seven
   // multiplied the chance that a target hits a transient upstream error, and
@@ -397,6 +461,13 @@ async function syncOneEncounter(
   let firstBoardError = '';
 
   try {
+    const previousStreak = await currentEmptyStreak(env, target);
+    const usedDefaultPartition = shouldUseDefaultPartition(target, previousStreak);
+    // Rows fetched without a pinned partition store the -1 sentinel: the API does
+    // not say which one it chose, and a real id would let the upsert's supersede
+    // guard trust a guess.
+    const source = usedDefaultPartition ? { ...target, partitionId: null } : target;
+
     for (const [classIndex, className] of CLASS_NAMES.entries()) {
       boardsAttempted++;
       try {
@@ -406,8 +477,9 @@ async function syncOneEncounter(
             difficulty: target.difficulty >= 0 ? target.difficulty : undefined,
             // Pin the zone's latest partition so the fetched leaderboard, the rows we
             // store, and the upsert's supersede guard all agree on patch generation.
-            // Omitted (undefined) only when the zone exposes no partitions at all.
-            partition: target.partitionId ?? undefined,
+            // Omitted (undefined) when the zone exposes no partitions at all, or
+            // when the pinned one keeps coming back empty.
+            partition: source.partitionId ?? undefined,
             page,
             // Never rely on the API default: it was observed returning entries with
             // combat info stripped where `dps` returned it in full.
@@ -418,26 +490,39 @@ async function syncOneEncounter(
           lastPage = page;
 
           const parsed = parseCharacterRankingsPage(raw, page);
-          stubbed += parsed.dropped.stubbed;
+          const { stubbed, malformed, trivial } = parsed.dropped;
+          tally.received += parsed.rankings.length + stubbed + malformed + trivial;
+          tally.stubbed += stubbed;
+          tally.malformed += malformed;
+          tally.trivial += trivial;
 
           for (const entry of parsed.rankings) {
             if (!hasRealCombatantInfo(entry)) continue;
             // A DPS leaderboard should not be polluted by tank and healer parses.
             // A class-scoped board still contains that class's tanks and healers.
-            if (!isDpsSpec(entry.spec)) continue;
+            if (!isDpsSpec(entry.spec)) {
+              tally.nonDps++;
+              continue;
+            }
             // `className` is an unvalidated String in the upstream schema, so a
             // rejected value comes back as the UNFILTERED global board rather than
             // an error — which would silently store seven copies of the same top
             // parses and leave the starvation exactly as it was. Drop the
             // mismatches and surface the count.
             if (entry.esoClass && entry.esoClass !== className) {
-              misfiltered++;
+              tally.misfiltered++;
               continue;
             }
 
-            const row = await toInsertRow(entry, target, onWarn);
-            if (!row) continue;
-            if (blocked.has(row.character_key)) continue;
+            const row = await toInsertRow(entry, source, onWarn);
+            if (!row) {
+              tally.noBuild++;
+              continue;
+            }
+            if (blocked.has(row.character_key)) {
+              tally.blocked++;
+              continue;
+            }
             rowsByCharacter.set(row.character_key, row);
           }
 
@@ -505,14 +590,20 @@ async function syncOneEncounter(
     });
     // Loud on purpose: a class filter the API ignored is invisible in the data
     // (the board just looks meta-skewed again) but obvious in this number.
-    if (misfiltered > 0) {
+    if (tally.misfiltered > 0) {
       console.warn(
-        `[dps-sync] ${target.encounterName}: ${misfiltered} entries did not match their ` +
+        `[dps-sync] ${target.encounterName}: ${tally.misfiltered} entries did not match their ` +
           `requested class — the className filter may be being ignored upstream`,
       );
     }
 
-    const previousStreak = rows.length === 0 ? await currentEmptyStreak(env, target) : 0;
+    // Kept in the cursor as well as the result: cron logs expire, and "empty" on
+    // its own cannot be diagnosed later.
+    const emptyReason = rows.length > 0 ? '' : describeEmptyResult(source.partitionId, tally);
+    // Only rows from the PINNED partition clear the streak. A default-partition
+    // success stores its rows but keeps the target demoted, so the next pass
+    // re-checks the pinned partition instead of starting the count over.
+    const isHealthy = rows.length > 0 && !usedDefaultPartition;
     await recordSyncResult(env.DB, {
       encounterId: target.encounterId,
       difficulty: target.difficulty,
@@ -520,9 +611,9 @@ async function syncOneEncounter(
       zoneId: target.zoneId,
       lastPage,
       status: rows.length > 0 ? 'ok' : 'empty',
-      error: '',
+      error: emptyReason,
       rowsIngested: rows.length,
-      emptyStreak: rows.length > 0 ? 0 : previousStreak + 1,
+      emptyStreak: isHealthy ? 0 : previousStreak + 1,
     });
 
     return {
@@ -531,13 +622,16 @@ async function syncOneEncounter(
       status: rows.length > 0 ? 'ok' : 'empty',
       rows: rows.length,
       detail:
+        emptyReason ||
         [
-          stubbed > 0 ? `${stubbed} entries had combat info hidden` : '',
-          misfiltered > 0 ? `${misfiltered} entries failed the class filter` : '',
+          usedDefaultPartition ? 'pinned partition was empty, used the ESO Logs default' : '',
+          tally.stubbed > 0 ? `${tally.stubbed} entries had combat info hidden` : '',
+          tally.misfiltered > 0 ? `${tally.misfiltered} entries failed the class filter` : '',
           boardsFailed > 0 ? `${boardsFailed}/${boardsAttempted} class boards failed` : '',
         ]
           .filter(Boolean)
-          .join('; ') || undefined,
+          .join('; ') ||
+        undefined,
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);

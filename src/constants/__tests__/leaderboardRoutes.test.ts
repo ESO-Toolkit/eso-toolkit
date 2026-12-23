@@ -30,7 +30,7 @@ const allEntries = [...LEADERBOARD_CLASS_ROUTES, ...LEADERBOARD_BOSS_ROUTES];
 describe('leaderboard slug table', () => {
   it('exposes every class and boss board', () => {
     expect(LEADERBOARD_CLASS_ROUTES).toHaveLength(7);
-    expect(LEADERBOARD_BOSS_ROUTES).toHaveLength(14);
+    expect(LEADERBOARD_BOSS_ROUTES).toHaveLength(15);
   });
 
   it('uses lowercase kebab-case slugs', () => {
@@ -116,10 +116,10 @@ describe('leaderboard slug table', () => {
 });
 
 describe('leaderboard route metadata', () => {
-  it('covers exactly the 21 crawlable boards', () => {
-    // The 98 class-by-boss permutations are deliberately absent: they
+  it('covers exactly the 22 crawlable boards', () => {
+    // The 105 class-by-boss permutations are deliberately absent: they
     // canonicalize to the pooled class board instead of being indexed.
-    expect(Object.keys(LEADERBOARD_ROUTE_META)).toHaveLength(21);
+    expect(Object.keys(LEADERBOARD_ROUTE_META)).toHaveLength(22);
   });
 
   it('is reachable through the shared getRouteMeta lookup the page uses', () => {
@@ -145,7 +145,7 @@ describe('leaderboard route metadata', () => {
   it('matches the raw JSON the prerender script reads', () => {
     // scripts/generate-static-routes.cjs require()s this file directly under
     // plain node. If the shapes diverge, prerendering silently emits nothing
-    // for these routes and the sitemap loses 21 URLs.
+    // for these routes and the sitemap loses 22 URLs.
     expect(leaderboardRoutes.classes.map((entry) => entry.slug)).toEqual(
       LEADERBOARD_CLASS_ROUTES.map((entry) => entry.slug),
     );

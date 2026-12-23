@@ -463,7 +463,7 @@ describe('BuildLeaderboardPage', () => {
  * routes that replaced that, and the legacy links that must keep working.
  */
 describe('BuildLeaderboardPage crawlable routes', () => {
-  /** A boss the slug table DOES cover, unlike the Xoryn rows above. */
+  /** A boss the slug table covers, as it does Xoryn at 122 but not at 121. */
   const XALVAKKA: DpsEncounterSummary = {
     encounter_id: 51,
     difficulty: 122,
@@ -679,16 +679,16 @@ describe('BuildLeaderboardPage crawlable routes', () => {
    * than an ugly URL, so the query param keeps working.
    */
   it('keeps honouring a boss query param that has no slug', async () => {
-    renderPage('/build-leaderboard?tab=class&class=Necromancer&boss=60:122');
+    renderPage('/build-leaderboard?tab=class&class=Necromancer&boss=60:121');
 
     await waitFor(() =>
       expect(dpsParsesApi.listParses).toHaveBeenCalledWith(
-        expect.objectContaining({ esoClass: 'Necromancer', encounterId: 60, difficulty: 122 }),
+        expect.objectContaining({ esoClass: 'Necromancer', encounterId: 60, difficulty: 121 }),
         expect.anything(),
       ),
     );
     // Left exactly as it arrived: no redirect fires, so the URL is not rewritten.
-    expect(currentUrl()).toBe('/build-leaderboard?tab=class&class=Necromancer&boss=60:122');
+    expect(currentUrl()).toBe('/build-leaderboard?tab=class&class=Necromancer&boss=60:121');
   });
 
   it('redirects an unrecognised slug to the leaderboard index', async () => {
@@ -698,7 +698,7 @@ describe('BuildLeaderboardPage crawlable routes', () => {
   });
 
   /**
-   * 7 classes x 14 bosses is 98 near-duplicate boards. They stay linkable but
+   * 7 classes x 15 bosses is 105 near-duplicate boards. They stay linkable but
    * consolidate onto the pooled class board instead of spending crawl budget.
    */
   it('canonicalizes a class-by-boss board to the pooled class board', async () => {
@@ -735,7 +735,7 @@ describe('BuildLeaderboardPage crawlable routes', () => {
     const nav = within(screen.getByRole('navigation', { name: /browse all leaderboard boards/i }));
     const hrefs = nav.getAllByRole('link').map((link) => link.getAttribute('href'));
 
-    expect(hrefs).toHaveLength(21);
+    expect(hrefs).toHaveLength(22);
     expect(hrefs).toContain('/build-leaderboard/class/arcanist');
     expect(hrefs).toContain('/build-leaderboard/boss/ansuul-the-tormentor');
     expect(nav.getByRole('link', { name: "Ansuul the Tormentor (Sanity's Edge)" })).toHaveAttribute(
@@ -1117,7 +1117,7 @@ describe('BuildLeaderboardPage review regressions', () => {
    * title and canonical while showing one class's data.
    */
   it('gives the legacy unslugged-boss shape that class-specific metadata', async () => {
-    renderPage('/build-leaderboard?tab=class&class=Necromancer&boss=60:122');
+    renderPage('/build-leaderboard?tab=class&class=Necromancer&boss=60:121');
 
     await waitFor(() => expect(dpsParsesApi.listParses).toHaveBeenCalled());
     expect(document.title).toBe('Observed Necromancer Builds in ESO | ESO Toolkit');

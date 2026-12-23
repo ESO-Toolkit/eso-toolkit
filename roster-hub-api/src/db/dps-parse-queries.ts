@@ -530,7 +530,7 @@ export async function recordSyncResult(
     status: string;
     error: string;
     rowsIngested: number;
-    /** Reset to 0 on a productive run; incremented when a target yields nothing. */
+    /** Runs in a row whose pinned partition gave no rows; 0 once it does. */
     emptyStreak: number;
   },
 ): Promise<void> {

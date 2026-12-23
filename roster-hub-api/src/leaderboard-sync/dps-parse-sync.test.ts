@@ -249,6 +249,103 @@ describe('syncDpsParses', () => {
     expect(pruneDpsParses as jest.Mock).toHaveBeenCalledWith(env.DB, 60, 122, 400, 60, 40);
   });
 
+  // "empty" alone could mean ESO Logs had no rankings or that every one was
+  // dropped, and the two need different fixes. The cursor has to say which.
+  describe('recording why an encounter came back empty', () => {
+    const recordedError = (): string => (recordSyncResult as jest.Mock).mock.calls[0][1].error;
+
+    it('says when ESO Logs returned no entries, and for which partition', async () => {
+      mockedFetchRankings.mockResolvedValue({ page: 1, hasMorePages: false, rankings: [] });
+
+      const results = await syncDpsParses(env, { encounterId: 60 });
+
+      expect(recordedError()).toBe('partition 29: no entries returned');
+      expect(results[0].detail).toBe('partition 29: no entries returned');
+    });
+
+    it('counts the entries it dropped, by reason', async () => {
+      mockedFetchRankings.mockImplementation((_token: string, params: { className: string }) => {
+        const [entry] = rankingsPage().rankings as Array<Record<string, unknown>>;
+        entry.class = params.className;
+        return Promise.resolve({
+          page: 1,
+          hasMorePages: false,
+          rankings: [
+            { ...entry, gear: [], talents: [] },
+            { ...entry, spec: 'Tank' },
+            { ...entry, amount: 0 },
+          ],
+        });
+      });
+
+      await syncDpsParses(env, { encounterId: 60 });
+
+      expect(recordedError()).toBe(
+        'partition 29: 21 entries returned, none usable ' +
+          '(7 combat info hidden, 7 not a DPS spec, 7 too short or zero DPS)',
+      );
+    });
+
+    it('records no error when rows were stored', async () => {
+      await syncDpsParses(env, { encounterId: 60 });
+      expect(recordedError()).toBe('');
+    });
+  });
+
+  // The pinned partition is "the last one the zone lists". If that is wrong for a
+  // zone, its boss looks empty forever while ESO Logs has rankings for it.
+  describe('falling back to the ESO Logs default partition', () => {
+    const withStreak = (streak: number): void => {
+      (getSyncState as jest.Mock).mockResolvedValue({
+        encounter_id: 60,
+        difficulty: 122,
+        empty_streak: streak,
+      });
+    };
+    const requestedPartitions = (): unknown[] => [
+      ...new Set(mockedFetchRankings.mock.calls.map(([, params]) => params.partition)),
+    ];
+
+    it.each<[number, number | undefined]>([
+      [0, 29],
+      [2, 29],
+      [3, undefined],
+      [4, 29],
+      [5, undefined],
+    ])('at an empty streak of %i asks for partition %s', async (streak, partition) => {
+      withStreak(streak);
+      await syncDpsParses(env, { encounterId: 60 });
+
+      expect(requestedPartitions()).toEqual([partition]);
+      // The fallback replaces the pinned fetch; it must not add to it.
+      expect(mockedFetchRankings).toHaveBeenCalledTimes(7);
+    });
+
+    it('stores the rows as unpinned and re-checks the pinned partition next', async () => {
+      withStreak(3);
+      const results = await syncDpsParses(env, { encounterId: 60 });
+
+      expect(results[0].status).toBe('ok');
+      expect(results[0].detail).toContain('used the ESO Logs default');
+      const [, rows] = (upsertDpsParses as jest.Mock).mock.calls[0];
+      expect(rows[0].partition).toBe(-1);
+      expect(recordSyncResult as jest.Mock).toHaveBeenCalledWith(
+        env.DB,
+        expect.objectContaining({ status: 'ok', emptyStreak: 4 }),
+      );
+    });
+
+    it('clears the streak once the pinned partition has rows', async () => {
+      withStreak(4);
+      await syncDpsParses(env, { encounterId: 60 });
+
+      expect(recordSyncResult as jest.Mock).toHaveBeenCalledWith(
+        env.DB,
+        expect.objectContaining({ status: 'ok', emptyStreak: 0 }),
+      );
+    });
+  });
+
   /**
    * THE regression pin for per-class starvation. A global top-N is winner-take-all:
    * on a Necromancer/Arcanist meta the live board held 201 rows with Dragonknight
